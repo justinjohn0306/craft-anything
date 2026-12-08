@@ -1688,6 +1688,10 @@ fn now_words(app: &CraftApp, now: &ActivityNow) -> Option<String> {
         }
     };
     match (&now.current, &now.last) {
+        // A card waiting for the person holds the action back: it hasn't started.
+        (Some((a, _)), _) if app.state.feed.iter().any(|i| matches!(i, FeedItem::Ask { answer: None, .. })) => {
+            Some(trf("Waiting for your answer: {what}", &[("what", &words(a))]))
+        }
         (Some((a, took)), _) => {
             let line = trf("Now: {what} ({time})", &[("what", &words(a)), ("time", &crate::usage::duration_words(*took))]);
             Some(if now.others > 0 { trf("{line}, and {n} more", &[("line", &line), ("n", &now.others.to_string())]) } else { line })
