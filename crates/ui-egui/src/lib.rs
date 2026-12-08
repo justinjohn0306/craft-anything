@@ -2168,7 +2168,12 @@ impl CraftApp {
             Done::Backends(snapshot) => {
                 // An agent app found by an earlier look isn't saved: with nothing set up that can
                 // build, look again, or "Automatic (Claude Code)" from setup is gone after a restart.
-                if self.apply_backends(snapshot, job, roles_saved) && self.detected.is_none() && !self.can_build() {
+                // Not when an agent app is saved: one the person turned off stays off.
+                if self.apply_backends(snapshot, job, roles_saved)
+                    && self.detected.is_none()
+                    && !self.can_build()
+                    && !self.backends.iter().any(|b| b.kind == craft_anything_ai::BackendKind::AgentCli)
+                {
                     self.detect_backends();
                 }
             }
@@ -3221,9 +3226,12 @@ mod backend_snapshot_tests {
             ssh_host: None,
             enabled: true,
         };
-        app.handle_done(jobs::Finished { job: 1, result: Ok(snapshot(10, vec![agent])) });
+        app.handle_done(jobs::Finished { job: 1, result: Ok(snapshot(10, vec![agent.clone()])) });
         assert!(!app.detecting, "a builder that is set up needs no look");
-        app.handle_done(jobs::Finished { job: 2, result: Ok(snapshot(11, Vec::new())) });
+        let off = BackendConfig { enabled: false, ..agent };
+        app.handle_done(jobs::Finished { job: 2, result: Ok(snapshot(11, vec![off])) });
+        assert!(!app.detecting, "an agent app the person turned off isn't looked for and offered again");
+        app.handle_done(jobs::Finished { job: 3, result: Ok(snapshot(12, Vec::new())) });
         assert!(app.detecting, "nothing set up can build: look for coding agents again");
     }
 
