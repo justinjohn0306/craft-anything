@@ -1060,8 +1060,8 @@ impl AgentAdapter for Codex {
             v.extend(["-c".into(), format!("mcp_servers.{MCP_NAME}.tools.{tool}.approval_mode=\"approve\"")]);
         }
         // Builders: build_checklist only reports plan progress (some Codex versions have no plan
-        // tool). build_command_run asks the person itself, through Clean room, the approval policy
-        // and Auto mode; unapproved, `codex exec` refuses it and can't install or build (#1867).
+        // tool). build_command_run goes through our own approval (Clean room, the policy, Auto
+        // mode) as for any builder; unapproved, `codex exec` refuses it and can't build (#1867).
         if cx.builder {
             for tool in ["build_checklist", "build_command_run"] {
                 v.extend(["-c".into(), format!("mcp_servers.{MCP_NAME}.tools.{tool}.approval_mode=\"approve\"")]);

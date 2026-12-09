@@ -54,9 +54,10 @@ over it (#1464). Every other tool keeps whatever approval policy you set in Code
 Codex before this, run `craft-anything-cli setup --client codex --yes` again to add the asset tools.
 
 A build also approves `build_checklist` and `build_command_run` on Codex's side, for that run only.
-`build_command_run` still asks you through Craft Anything's own approval (Clean room, the approval
-policy, the project's choices and Auto mode); without it, Codex refused every install and build
-command, since its own shell can't ask either (#1867).
+`build_command_run` still goes through Craft Anything's own approval (Clean room, the approval
+policy, the project's choices and Auto mode), which asks you unless it already allows the
+command. Without it, Codex refused every install and build command, since its own shell can't
+ask either (#1867).
 
 So when a build's feed says Codex blocked another of our tools, running setup again changes
 nothing for it (#1867). To let Codex call it during a build, approve

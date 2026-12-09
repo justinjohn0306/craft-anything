@@ -1615,7 +1615,7 @@ Owner: open · Status: in progress
       — claimed: FuryNocturn, branch bugfix/r2.2-codex-blocked-tool-hint
 - [ ] Codex (#1867): a Codex build refused `build_command_run`, so it couldn't run `npm install`
       or any build command and stopped with the build unchecked. Approve it on Codex's side for
-      builds only; Craft Anything's own approval still asks the person before each command
+      builds only; Craft Anything's own approval still judges each command, as for other builders
       — claimed: justinjohn0306, branch bugfix/r2.2-codex-build-commands
 - [x] Codex's approval guidance now adds the tool inside the inline `tools` table setup writes;
       the dotted-table form failed with "cannot extend value of type inline table with a dotted
