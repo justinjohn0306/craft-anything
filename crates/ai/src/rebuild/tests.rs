@@ -534,9 +534,11 @@ fn an_engine_default_still_follows_what_the_request_asks_for() {
     };
     assert_eq!(stack("A console program that prints a multiplication table", "rust"), "Rust (console)");
     assert_eq!(stack("A command-line tool that renames photos", "rust"), "Rust (console)");
-    assert_eq!(stack("A notes app", "rust"), "Rust + egui (eframe)");
+    // Anything else keeps the engine's game default.
+    assert_eq!(stack("Make something", "rust"), "Rust + macroquad");
     assert_eq!(stack("A snake game", "rust"), "Rust + macroquad");
-    assert_eq!(stack("A snake game", "unity"), "Unity");
+    assert_eq!(stack("A snake game", "unreal"), "Unreal Engine");
+    assert_eq!(stack("A snake game", "godot"), "Godot");
     // A stack named in full is kept as it is.
     assert_eq!(stack("A console program", "Rust + macroquad"), "Rust + macroquad");
 }

@@ -18,8 +18,9 @@ pub enum Place<'a> {
 }
 
 /// A stack picked by name for `--build-with` / `build_with` (an engine id or a stack's full name).
-/// An engine id is its game default: the request about `target` still picks among the stacks of
-/// that engine's toolchain, so `rust` makes a console request a console program (#2920).
+/// An engine id is its game default, except that a request about `target` asking for a console
+/// program gets the console stack of the same toolchain: `rust` makes it "Rust (console)" (#2920).
+/// A windowed Rust build is recorded from what it wrote, after the build.
 pub fn build_with(name: &str, request: &str, target: &TargetRef) -> Result<&'static stacks::Stack, ToolError> {
     let stack = stacks::resolve(name).ok_or_else(|| {
         let known = stacks::catalogue().iter().map(|s| s.engine.clone().unwrap_or_else(|| s.name.clone())).collect::<Vec<_>>().join(", ");
@@ -28,8 +29,9 @@ pub fn build_with(name: &str, request: &str, target: &TargetRef) -> Result<&'sta
     if stack.name.eq_ignore_ascii_case(name.trim()) {
         return Ok(stack);
     }
-    let asked = KindRegistry::built_in().choose(request, target, false).and_then(|(_, s)| stacks::get(s));
-    Ok(asked.filter(|s| s.toolchains == stack.toolchains).unwrap_or(stack))
+    // Unity, Unreal and Godot list no toolchain, so an empty list never matches.
+    let console = KindRegistry::built_in().choose(request, target, false).and_then(|(_, s)| stacks::get(s)).filter(|s| stacks::is_console(&s.name));
+    Ok(console.filter(|s| !stack.toolchains.is_empty() && s.toolchains == stack.toolchains).unwrap_or(stack))
 }
 
 /// The stack a project starts with. One edited in place keeps what its files are built with,
