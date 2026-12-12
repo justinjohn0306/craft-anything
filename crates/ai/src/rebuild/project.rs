@@ -18,11 +18,18 @@ pub enum Place<'a> {
 }
 
 /// A stack picked by name for `--build-with` / `build_with` (an engine id or a stack's full name).
-pub fn build_with(name: &str) -> Result<&'static stacks::Stack, ToolError> {
-    stacks::resolve(name).ok_or_else(|| {
+/// An engine id is its game default: the request about `target` still picks among the stacks of
+/// that engine's toolchain, so `rust` makes a console request a console program (#2920).
+pub fn build_with(name: &str, request: &str, target: &TargetRef) -> Result<&'static stacks::Stack, ToolError> {
+    let stack = stacks::resolve(name).ok_or_else(|| {
         let known = stacks::catalogue().iter().map(|s| s.engine.clone().unwrap_or_else(|| s.name.clone())).collect::<Vec<_>>().join(", ");
         ToolError::invalid(format!("Unknown build-with {name:?}.")).with_remediation(format!("Use one of: {known}."))
-    })
+    })?;
+    if stack.name.eq_ignore_ascii_case(name.trim()) {
+        return Ok(stack);
+    }
+    let asked = KindRegistry::built_in().choose(request, target, false).and_then(|(_, s)| stacks::get(s));
+    Ok(asked.filter(|s| s.toolchains == stack.toolchains).unwrap_or(stack))
 }
 
 /// The stack a project starts with. One edited in place keeps what its files are built with,
@@ -84,12 +91,12 @@ pub fn new_project(
     generate_assets: bool,
     builder: Option<&str>,
 ) -> Result<Workspace, ToolError> {
-    let stack = build_with.map(self::build_with).transpose()?;
     let target_ref = if target.trim() == "-" { TargetRef::None } else { TargetRef::parse(target) };
     if target_ref == TargetRef::None && target.trim() != "-" {
         return Err(ToolError::invalid(format!("{target:?} is neither a web address nor an existing absolute path"))
             .with_remediation("Pass https://… for a website, a full path for a program, or - for none."));
     }
+    let stack = build_with.map(|name| self::build_with(name, request, &target_ref)).transpose()?;
     let name = suggest_name(request, &target_ref);
     // A folder that already holds a project is attached, not recreated: its saved stack and the
     // fields the person owns stay as they are.

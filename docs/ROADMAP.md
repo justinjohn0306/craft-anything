@@ -2125,6 +2125,12 @@ Owner: open · Status: in progress
       first (`export_png` panics without it), then exit, and say that `root_ui()` widgets aren't in
       that picture
       — claimed: justinjohn0306, branch bugfix/r2.7-macroquad-screenshot
+- [x] `--build-with rust` (the Rust game default) built a console request as a macroquad game, and a
+      console request with no `--build-with` got a windowed egui app: only a Deep look at a target
+      could pick "Rust (console)" (#2920). An engine id now lets the request choose among its
+      toolchain's stacks, and the app kind takes "console program", "command line", "CLI" and
+      "terminal app" requests as console ones
+      — claimed: justinjohn0306, branch bugfix/r2.7-build-with-rust-console
 
 ### R2.8 Clean room means clean room
 Owner: maintainers · Status: in progress
