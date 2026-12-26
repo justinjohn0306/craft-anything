@@ -612,7 +612,7 @@ fn off_limits_from(ws: Option<&Workspace>, tool: &str, input: &Value, from: Opti
                         command_readings(&command).iter().any(|c| mentions(c, root)) || command_reaches(&command, from.unwrap_or(&ws.root), root, &ws.root);
                     if !reaches && let Some(link) = link_into(&ws.app_dir(), root, &ws.root) {
                         return Some(format!(
-                            "Clean room: {} is a link into the original, so a command that searches folders could read it. No command runs while it is there; ask the person to remove the link.",
+                            "Clean room: {} is a link that leads to the original, so a command that searches folders could read it. No command runs while it is there; ask the person to remove the link.",
                             link.display()
                         ));
                     }
@@ -650,8 +650,8 @@ fn mentions(text: &str, dir: &Path) -> bool {
 
 /// A command as written, and as the shells that may run it read their escapes: PowerShell's
 /// backtick, an escaped quote (`\"`, a quote for the inner shell), and on Windows cmd's `^`
-/// (`l^nk` is `lnk`) and the `,` it splits words at, with `'`, which it doesn't quote with.
-/// Escapes are taken off until none is left, since a shell started by another takes off its own.
+/// (`l^nk` is `lnk`) and the `,` it splits words at. Escapes are taken off until none is left,
+/// since a shell started by another takes off its own.
 fn command_readings(command: &str) -> Vec<String> {
     let mut readings = vec![command.to_string()];
     let mut add = |reading: String| {
@@ -672,7 +672,7 @@ fn command_readings(command: &str) -> Vec<String> {
         add(plain.clone());
     }
     if cfg!(windows) {
-        add(plain.replace([',', '\''], " "));
+        add(plain.replace(',', " "));
     }
     readings
 }
@@ -682,11 +682,17 @@ fn command_readings(command: &str) -> Vec<String> {
 /// may take longer.
 const MAX_LINK_LOOKS: usize = 20_000;
 
-/// The first link under `app` that leads into `root` outside the project, folders nearest `app`
-/// first. A program that walks folders itself (`findstr /s`) reads through such a link without the
-/// command naming it. A link that leads nowhere opens nothing and doesn't count.
+/// `app` or the first link under it, nearest first, that leads into `root` outside the project or
+/// to a folder `root` is in. A program that walks folders itself (`findstr /s`) reads through such
+/// a link without the command naming it. A link that leads nowhere opens nothing and doesn't
+/// count, and other links aren't followed to look for more.
 fn link_into(app: &Path, root: &Path, project: &Path) -> Option<PathBuf> {
     let root = crate::workspace::real_path(root)?;
+    let leads =
+        |link: &Path| crate::workspace::real_path(link).is_some_and(|real| inside(&root, &real) || inside(&real, &root)) && !really_inside(project, link);
+    if leads(app) {
+        return Some(app.to_path_buf());
+    }
     let mut looks = MAX_LINK_LOOKS;
     let mut open = std::collections::VecDeque::from([app.to_path_buf()]);
     while let Some(folder) = open.pop_front() {
@@ -696,7 +702,7 @@ fn link_into(app: &Path, root: &Path, project: &Path) -> Option<PathBuf> {
             let Ok(kind) = entry.file_type() else { continue };
             let path = entry.path();
             if kind.is_symlink() {
-                if crate::workspace::real_path(&path).is_some_and(|real| inside(&root, &real)) && !really_inside(project, &path) {
+                if leads(&path) {
                     return Some(path);
                 }
             } else if kind.is_dir() {
@@ -817,8 +823,11 @@ fn reading_reaches(command: &str, from: &[PathBuf], root: &Path, project: &Path,
     if folders.iter().any(|f| lands(f)) {
         return true;
     }
-    // Always shorter than `command`, which had the quotes too.
-    if words.iter().any(|w| w.quoted && w.text.contains(char::is_whitespace) && reading_reaches(&w.text, &folders, root, project, budget)) {
+    // Quoted text with spaces may be a command for another shell, unless it is the path of
+    // something there (`'../orig copy/x'`), checked whole below. It is always shorter than
+    // `command`, which had the quotes too.
+    let mut nested = words.iter().filter(|w| w.quoted && w.text.contains(char::is_whitespace) && !folders.iter().any(|f| f.join(&w.text).exists()));
+    if nested.any(|w| reading_reaches(&w.text, &folders, root, project, budget)) {
         return true;
     }
     let roots: Vec<PathBuf> = std::iter::once(root.to_path_buf()).chain(crate::workspace::real_path(root)).collect();
@@ -2924,6 +2933,17 @@ mod tests {
         // Without a folder, a command runs in the project folder.
         let from_root = vec![".."; w.root.strip_prefix(dir.path()).unwrap().components().count()].join("/");
         assert!(off_limits(Some(&w), "Bash", &json!({"command": format!("cd '{from_root}/Some Game' && ls")})).is_some());
+        // A quoted path with a space isn't a command, though its first half is the original's path.
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["orig", "orig copy"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            std::fs::write(dir.path().join(folder).join("x"), "x").unwrap();
+        }
+        let other = Workspace::create(&dir.path().join("p"), "g", "r", TargetRef::Local { path: dir.path().join("orig") }).unwrap();
+        for (path, open) in [("orig copy/x", true), ("orig/x", false)] {
+            let input = json!({"command": format!("cat '../../{path}'")});
+            assert_eq!(off_limits(Some(&other), "Bash", &input).is_none(), open, "{path}");
+        }
         // Deep mode doesn't run the Clean room check at all.
         let input = json!({"command": format!("cd '{up}/Some Game' && cat data.ini")});
         let approval =
@@ -3021,6 +3041,14 @@ mod tests {
         let link = app.join("src").join("lnk");
         assert!(link_dir(&game, &link));
         assert!(why().is_some_and(|why| why.contains(&link.display().to_string())), "the refusal names the link");
+        // A link to a folder the original is in, and `app` itself being the link.
+        std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link)).unwrap();
+        assert_eq!(why(), None);
+        assert!(link_dir(dir.path(), &link));
+        assert!(why().is_some(), "a program walks down to the original");
+        std::fs::rename(&app, w.root.join("moved")).unwrap();
+        assert!(link_dir(&game, &app));
+        assert!(off_limits(Some(&w), "Bash", &json!({"command": "findstr /s . *.txt"})).is_some());
     }
 
     #[cfg(unix)]
