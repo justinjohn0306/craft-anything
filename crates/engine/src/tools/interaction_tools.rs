@@ -824,9 +824,11 @@ fn reading_reaches(command: &str, from: &[PathBuf], root: &Path, project: &Path,
         return true;
     }
     // Quoted text with spaces may be a command for another shell, unless it is the path of
-    // something there (`'../orig copy/x'`), checked whole below. It is always shorter than
-    // `command`, which had the quotes too.
-    let mut nested = words.iter().filter(|w| w.quoted && w.text.contains(char::is_whitespace) && !folders.iter().any(|f| f.join(&w.text).exists()));
+    // something there (`'../orig copy/x'`), checked whole below; text with an operator or a new
+    // line is read as a command even then, since a folder can be made with a script's name. It is
+    // always shorter than `command`, which had the quotes too.
+    let is_path = |text: &str| !text.contains(COMMAND_BREAKS) && !text.contains('\n') && folders.iter().any(|f| f.join(text).exists());
+    let mut nested = words.iter().filter(|w| w.quoted && w.text.contains(char::is_whitespace) && !is_path(&w.text));
     if nested.any(|w| reading_reaches(&w.text, &folders, root, project, budget)) {
         return true;
     }
@@ -2944,6 +2946,10 @@ mod tests {
             let input = json!({"command": format!("cat '../../{path}'")});
             assert_eq!(off_limits(Some(&other), "Bash", &input).is_none(), open, "{path}");
         }
+        // A folder named like a script doesn't hide the script.
+        std::fs::create_dir_all(other.root.join("true; cd ..; cd ..; cat orig").join("x")).unwrap();
+        let input = json!({"command": "sh -c 'true; cd ..; cd ..; cat orig/x'"});
+        assert!(off_limits(Some(&other), "Bash", &input).is_some());
         // Deep mode doesn't run the Clean room check at all.
         let input = json!({"command": format!("cd '{up}/Some Game' && cat data.ini")});
         let approval =
