@@ -546,8 +546,9 @@ fn engines_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
         "ghidra" => {
             let progress = |what: &str, got: u64, total: Option<u64>| {
                 let fraction = total.filter(|t| *t > 0).map(|t| got as f32 / t as f32);
-                // A step with nothing counted (unpacking) is named alone, not "0 of ? MB".
-                let text = if got == 0 && total.is_none() {
+                // The unpacking step counts nothing, so it is named alone, not "0 of ? MB"; a
+                // download whose size the server didn't say keeps its byte count.
+                let text = if got == 0 && total.is_none() && what.starts_with("Setting up ") {
                     format!("{what}…")
                 } else {
                     format!("{what}: {} of {} MB", mb(got), total.map_or("?".into(), |t| mb(t).to_string()))
