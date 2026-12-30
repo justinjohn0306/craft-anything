@@ -546,7 +546,13 @@ fn engines_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
         "ghidra" => {
             let progress = |what: &str, got: u64, total: Option<u64>| {
                 let fraction = total.filter(|t| *t > 0).map(|t| got as f32 / t as f32);
-                ctx.report(fraction, format!("{what}: {} of {} MB", mb(got), total.map_or("?".into(), |t| mb(t).to_string())));
+                // A step with nothing counted (unpacking) is named alone, not "0 of ? MB".
+                let text = if got == 0 && total.is_none() {
+                    format!("{what}…")
+                } else {
+                    format!("{what}: {} of {} MB", mb(got), total.map_or("?".into(), |t| mb(t).to_string()))
+                };
+                ctx.report(fraction, text);
             };
             craft_anything_engines::ghidra::get::install(&store, install_dir.as_deref(), explicit_java.as_deref(), Some(cancel), &progress)?
         }
