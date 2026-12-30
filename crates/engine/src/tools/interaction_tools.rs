@@ -2259,8 +2259,39 @@ fn spells_a_delete(command: &str, powershell: bool) -> bool {
         let words = shell_words_spoken(cmd);
         words.iter().any(|word| names_a_delete(&word.text))
             || spells_a_find_delete(&words)
-            || expands_a_command_beside_an_outside_word(&words, powershell.then_some(cmd))
+            || expands_a_command_beside_an_outside_word(&shell_words_spoken(&without_cat_heredoc_bodies(cmd)), powershell.then_some(cmd))
     })
+}
+
+/// The command without the bodies of the quoted here-documents `cat` reads (`cat > f <<'E'`):
+/// the shell neither expands nor runs them, they are the file's text (#3449). A body another
+/// program reads (`bash <<'E'`) may run, so it stays, and so does everything when a body has no
+/// end line or a line holds more than one `<<`.
+fn without_cat_heredoc_bodies(command: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = command.lines();
+    while let Some(line) = lines.next() {
+        out.push(line);
+        let Some((before, after)) = line.split_once("<<") else { continue };
+        if after.contains("<<") {
+            return command.to_string();
+        }
+        let segment = before.rsplit(['&', ';', '|']).next().unwrap_or(before);
+        let tabs = after.starts_with('-');
+        let after = after.strip_prefix('-').unwrap_or(after).trim_start();
+        let quoted = after.strip_prefix('\'').and_then(|r| r.split_once('\'')).or_else(|| after.strip_prefix('"').and_then(|r| r.split_once('"')));
+        let Some((end, rest)) = quoted else { continue };
+        // `cat <<'E' | bash` hands the body to a shell.
+        if segment.split_whitespace().next() != Some("cat") || end.is_empty() || rest.contains('|') {
+            continue;
+        }
+        let closed = lines.by_ref().any(|body| (if tabs { body.trim_start_matches('\t') } else { body }) == end);
+        if !closed {
+            return command.to_string();
+        }
+        out.push(end);
+    }
+    out.join("\n")
 }
 
 /// Each line cut at a `#` that starts a word, where a POSIX shell's comment begins. Quotes aren't
@@ -4767,6 +4798,7 @@ mod tests {
             ("Bash", "rm app/tmp/a.exe && rmdir app/tmp; echo \"exit $?\""),
             ("PowerShell", "cat craft.json | head -5"),
             ("PowerShell", "cat craft.json feed.json; ls inbox"),
+            ("Bash", "mkdir -p app/src && cat > app/README.md <<'E'\n| `--help` | prints it |\n// see /etc/hosts\nE\ncat > app/b.txt <<'E'\n`x` ../y\nE"),
         ] {
             assert_eq!(kinds(tool, cmd), vec![ActionKind::Commands], "{tool}: {cmd}");
         }
@@ -4777,6 +4809,8 @@ mod tests {
             ("PowerShell", "$t = Get-Item C:/Users/me; ls C:/"),
             ("Bash", "rm -rf C:/Users/me/Documents; echo \"exit $?\""),
             ("Bash", "for p in /c/Users/me; do echo; $p /c/Users; done"),
+            ("Bash", "cat > a <<'E'\nx\necho; $X /c/Users"),
+            ("Bash", "cat > a <<'E'\nx\nE\necho; $X /c/Users"),
         ] {
             assert!(kinds(tool, cmd).contains(&ActionKind::DeleteOutside), "{tool}: {cmd}");
         }
