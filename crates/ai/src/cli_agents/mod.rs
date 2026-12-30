@@ -559,7 +559,8 @@ fn automation_folders(spec: &CliSpec, project: Option<&Path>, inbox: Option<&Pat
         .rev()
         .take(128)
         .map(|t| t.path.as_path())
-        .chain(spec.original.as_deref())
+        // Deep mode only: in Clean room the original stays out of reach, so its folder is no root.
+        .chain(spec.deep.then_some(spec.original.as_deref()).flatten())
         .filter_map(|path| std::fs::canonicalize(path).ok())
         // A directory target's folder is itself (a filesystem root has no parent to take).
         .filter_map(|resolved| if resolved.is_dir() { Some(resolved) } else { resolved.parent().map(Path::to_path_buf) })
@@ -3676,10 +3677,17 @@ mod tests {
         let mut spec = CliSpec::new(config, BackendOptions::default(), false, Some(ws.clone()));
         spec.builder = Some(Builder { investigation: Some(investigation), inbox: ws.join("inbox") });
         spec.original = Some(original.clone());
-        let m = mcp_for(&spec, false);
-        let reads: Vec<PathBuf> = m.args.windows(2).filter(|w| w[0] == "--automation-read-root").map(|w| PathBuf::from(&w[1])).collect();
+        spec.deep = true;
+        let reads_of = |spec: &CliSpec| -> Vec<PathBuf> {
+            mcp_for(spec, false).args.windows(2).filter(|w| w[0] == "--automation-read-root").map(|w| PathBuf::from(&w[1])).collect()
+        };
         let real = std::fs::canonicalize(&original).unwrap();
+        let reads = reads_of(&spec);
         assert!(reads.iter().any(|r| real.starts_with(r) && !ws.starts_with(r)), "the original's own folder is a root: {reads:?}");
+        // Clean room keeps the original out of reach: its folder is not a root there.
+        spec.deep = false;
+        let reads = reads_of(&spec);
+        assert!(!reads.iter().any(|r| real.starts_with(r) && !ws.starts_with(r)), "no root reaches the original in Clean room: {reads:?}");
     }
 
     /// A shared target opened through a link is read where the file really is: the server's startup
