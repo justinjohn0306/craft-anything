@@ -15,10 +15,33 @@
 //! editing files, as Aider does. Its file access on the device isn't limited to its folder, so its
 //! reads can't be checked and a Clean room run is refused, as are runs that may only read: it has
 //! no mode that stops it editing. Sign-in stays in the CLI (`perplexity login`).
+//!
+//! Ending the `perplexity` process doesn't stop the turn in the cloud (only Ctrl-C and `--timeout`
+//! ask the server), so a turn whose end never came is stopped with `computer session stop`.
 
 use super::*;
 
 pub struct Perplexity;
+
+/// `exec` options that only a new session takes: `--resume` keeps the session's device, Project,
+/// model and incognito setting, and refuses these.
+const NEW_SESSION_VALUED: &[&str] = &["--model", "--effort", "--device", "--project"];
+const NEW_SESSION_BARE: &[&str] = &["--no-project", "--incognito", "--gpu", "--no-gpu"];
+
+/// `args` without the new-session options, for a resumed turn.
+fn without_new_session_options(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let flag = a.split('=').next().unwrap_or_default();
+        if NEW_SESSION_VALUED.contains(&a.as_str()) {
+            it.next();
+        } else if !(NEW_SESSION_BARE.contains(&a.as_str()) || (a.contains('=') && NEW_SESSION_VALUED.contains(&flag))) {
+            out.push(a.clone());
+        }
+    }
+    out
+}
 
 /// What a failed run's error `code` means, and what to tell the person. Only the documented codes
 /// are matched, never the error's text.
@@ -50,7 +73,10 @@ impl AgentAdapter for Perplexity {
     fn args(&self, cx: &ArgsCx) -> Vec<String> {
         // Extra arguments are `exec` flags (`--effort`, `--project`), so they go after the subcommand.
         let mut a: Vec<String> = ["computer", "exec"].map(String::from).into();
-        a.extend(cx.options.args.iter().cloned());
+        match cx.resume {
+            Some(_) => a.extend(without_new_session_options(&cx.options.args)),
+            None => a.extend(cx.options.args.iter().cloned()),
+        }
         a.extend(["--json", "--on-interaction", "deny"].map(String::from));
         match cx.resume {
             Some(r) => a.extend(["--resume".into(), r.to_string()]),
@@ -125,6 +151,8 @@ impl AgentAdapter for Perplexity {
             "session.started" => {
                 if let Some(id) = v.get("thread_id").and_then(Value::as_str) {
                     p.session_id = Some(id.to_string());
+                    // Until the turn's end arrives, it may still be running in the cloud.
+                    p.run_session = Some(id.to_string());
                 }
             }
             kind @ ("item.started" | "item.updated" | "item.completed") => {
@@ -157,15 +185,22 @@ impl AgentAdapter for Perplexity {
                     _ => {}
                 }
             }
-            "turn.completed" => p.saw_result = true,
+            "turn.completed" => {
+                p.saw_result = true;
+                p.run_session = None;
+            }
             "turn.failed" => {
                 let code = v.pointer("/error/code").and_then(Value::as_str).unwrap_or_default();
                 let message = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("the turn failed");
                 let (kind, remediation) = failure_of(code).map_or((FailureKind::Unknown, None), |(k, r)| (k, Some(r.to_string())));
                 p.failure = Some(TurnFailure::new(kind));
+                p.run_session = None;
                 out.push(AgentEvent::Error { message: format!("Perplexity: {message}"), remediation, log: None });
             }
-            "turn.cancelled" => out.push(AgentEvent::Error { message: "Perplexity: the turn was stopped.".into(), remediation: None, log: None }),
+            "turn.cancelled" => {
+                p.run_session = None;
+                out.push(AgentEvent::Error { message: "Perplexity: the turn was stopped.".into(), remediation: None, log: None });
+            }
             "error" => {
                 let code = s(v, "code");
                 let message = Some(s(v, "error")).filter(|m| !m.is_empty()).unwrap_or_else(|| "the run failed".into());
@@ -189,6 +224,28 @@ impl AgentAdapter for Perplexity {
             _ => {}
         }
         out
+    }
+
+    /// A turn whose end never came (Stop, a time limit, a crash) may still run in the cloud:
+    /// ask the server to stop it. The session itself is kept.
+    fn discard_unfinished(&self, program: &str, id: &str, host: Option<&str>) -> Result<(), ToolError> {
+        let on = host.map(|h| format!(" on {h}")).unwrap_or_default();
+        let by_hand = format!("Stop it yourself{on} with `perplexity computer session stop {id} -y`, or on perplexity.ai.");
+        // From the agent's output: one read as a flag would stop nothing, or something else.
+        if id.is_empty() || id.starts_with('-') {
+            return Err(ToolError::invalid(format!("Perplexity named its session {id:?}, which can't be passed to `perplexity computer session stop`.")).with_remediation(by_hand));
+        }
+        let args = ["computer", "session", "stop", id, "-y"].map(String::from);
+        let proc = match host {
+            Some(h) => Process::new("ssh").args(crate::ssh::ssh_line_args(h, super::opencode::remote_discard_command(program, &args))),
+            None => self.process(program).args(args),
+        };
+        let out = proc.timeout(std::time::Duration::from_secs(30)).stdout_cap(64 * 1024).run().map_err(|e| e.with_remediation(by_hand.clone()))?;
+        if out.success {
+            return Ok(());
+        }
+        let code = out.code.map_or("no code".into(), |c| c.to_string());
+        Err(ToolError::new(ErrorCode::ProgramFailed, format!("`perplexity computer session stop` exited with {code}")).with_remediation(by_hand))
     }
 }
 
@@ -223,7 +280,9 @@ mod tests {
         assert!(new.windows(2).any(|w| w == ["--on-interaction", "deny"]), "nothing waits for an answer: {new:?}");
         let resumed = args(Some("thread-1"), &options);
         assert!(resumed.windows(2).any(|w| w == ["--resume", "thread-1"]), "{resumed:?}");
-        assert!(!resumed.iter().any(|a| a == "--device" || a == "--model"), "{resumed:?}");
+        assert!(!resumed.iter().any(|a| a == "--device" || a == "--model" || a == "--effort"), "new-session options aren't resent: {resumed:?}");
+        let kept = without_new_session_options(&["--effort=high", "--incognito", "--usage", "--project", "p", "--verbose"].map(String::from));
+        assert_eq!(kept, ["--usage", "--verbose"]);
         assert!(!new.iter().chain(&resumed).any(|a| a.contains("build it")), "the message goes on stdin");
         assert_eq!(Perplexity.stdin_text("PRE ", "build it"), "PRE build it");
     }
@@ -253,6 +312,20 @@ mod tests {
         assert!(!p.saw_result);
         assert!(line(&mut p, json!({"schema_version":1,"type":"turn.completed","turn_key":"k","status":"completed"})).is_empty());
         assert!(p.saw_result && p.failure.is_none());
+        assert!(p.run_session.is_none(), "a finished turn needs no stop");
+    }
+
+    /// A turn cut off before its end is left marked for a stop; a flag-like id is refused.
+    #[test]
+    fn a_turn_cut_off_before_its_end_is_stopped_in_the_cloud() {
+        let mut p = StreamParser::new(Arc::new(Perplexity));
+        p.line(&json!({"type":"session.started","thread_id":"t-2"}).to_string());
+        assert_eq!(p.run_session.as_deref(), Some("t-2"));
+        p.line(&json!({"type":"turn.failed","status":"failed","error":null}).to_string());
+        assert!(p.run_session.is_none(), "a failed turn has ended");
+        let e = Perplexity.discard_unfinished("no-such-perplexity-here", "--all", None).unwrap_err();
+        assert!(e.remediation.is_some_and(|r| r.contains("session stop")));
+        assert!(Perplexity.discard_unfinished("no-such-perplexity-here", "t-2", None).is_err(), "a stop that can't run says so");
     }
 
     /// A failure is read by its code, never its text, and says how to fix it.
