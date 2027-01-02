@@ -233,7 +233,8 @@ impl AgentAdapter for Perplexity {
         let by_hand = format!("Stop it yourself{on} with `perplexity computer session stop {id} -y`, or on perplexity.ai.");
         // From the agent's output: one read as a flag would stop nothing, or something else.
         if id.is_empty() || id.starts_with('-') {
-            return Err(ToolError::invalid(format!("Perplexity named its session {id:?}, which can't be passed to `perplexity computer session stop`.")).with_remediation(by_hand));
+            return Err(ToolError::invalid(format!("Perplexity named its session {id:?}, which can't be passed to `perplexity computer session stop`."))
+                .with_remediation(by_hand));
         }
         let args = ["computer", "session", "stop", id, "-y"].map(String::from);
         let proc = match host {
